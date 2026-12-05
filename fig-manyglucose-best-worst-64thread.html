@@ -1,0 +1,835 @@
+
+<script src="https://cdn.bokeh.org/bokeh/release/bokeh-1.0.4.min.js" type="text/javascript"></script>
+<script src="https://cdn.bokeh.org/bokeh/release/bokeh-widgets-1.0.4.min.js" type="text/javascript"></script>
+<script src="https://cdn.bokeh.org/bokeh/release/bokeh-tables-1.0.4.min.js" type="text/javascript"></script>
+<script src="https://cdn.bokeh.org/bokeh/release/bokeh-gl-1.0.4.min.js" type="text/javascript"></script>
+<script src="https://code.jquery.com/jquery-2.1.4.min.js" type="text/javascript"></script>
+<script src="https://code.jquery.com/ui/1.10.4/jquery-ui.min.js" type="text/javascript"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.1.20/require.min.js" type="text/javascript"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/underscore.js/1.8.3/underscore-min.js" type="text/javascript"></script>
+<script type="text/javascript">function HoloViewsWidget() {
+}
+
+HoloViewsWidget.prototype.init_slider = function(init_val){
+  if(this.load_json) {
+    this.from_json()
+  } else {
+    this.update_cache();
+  }
+}
+
+HoloViewsWidget.prototype.populate_cache = function(idx){
+  this.cache[idx].innerHTML = this.frames[idx];
+  if (this.embed) {
+    delete this.frames[idx];
+  }
+}
+
+HoloViewsWidget.prototype.process_error = function(msg){
+}
+
+HoloViewsWidget.prototype.from_json = function() {
+  var data_url = this.json_path + this.id + '.json';
+  $.getJSON(data_url, $.proxy(function(json_data) {
+    this.frames = json_data;
+    this.update_cache();
+    this.update(0);
+  }, this));
+}
+
+HoloViewsWidget.prototype.dynamic_update = function(current){
+  if (current === undefined) {
+    return
+  }
+  this.current = current;
+  if (this.comm) {
+    var msg = {comm_id: this.id+'_client', content: current}
+    this.comm.send(msg);
+  }
+}
+
+HoloViewsWidget.prototype.update_cache = function(force){
+  var frame_len = Object.keys(this.frames).length;
+  for (var i=0; i<frame_len; i++) {
+    if(!this.load_json || this.dynamic)  {
+      var frame = Object.keys(this.frames)[i];
+    } else {
+      var frame = i;
+    }
+    if(!(frame in this.cache) || force) {
+      if ((frame in this.cache) && force) { this.cache[frame].remove() }
+      var div = document.createElement("div");
+      var parent = document.getElementById("_anim_img"+this.id);
+      div.style.display = "none";
+      parent.appendChild(div)
+      this.cache[frame] = div;
+      var cache_id = "_anim_img"+this.id+"_"+frame;
+      this.populate_cache(frame);
+    }
+  }
+}
+
+HoloViewsWidget.prototype.update = function(current){
+  if(current in this.cache) {
+    for (var index in this.cache) {
+      this.cache[index].style.display = "none";
+    }
+    this.cache[current].style.display = "";
+    this.wait = false;
+  }
+}
+
+HoloViewsWidget.prototype.init_comms = function() {
+  var that = this
+  HoloViews.comm_manager.register_target(this.plot_id, this.id, function (msg) { that.msg_handler(msg) })
+  if (!this.cached || this.dynamic) {
+    function ack_callback(msg) {
+      var msg = msg.metadata;
+      var comm_id = msg.comm_id;
+      var comm_status = HoloViews.comm_status[comm_id];
+      if (that.queue.length > 0) {
+        that.time = Date.now();
+        that.dynamic_update(that.queue[that.queue.length-1]);
+        that.queue = [];
+      } else {
+        that.wait = false;
+      }
+      if ((msg.msg_type == "Ready") && msg.content) {
+        console.log("Python callback returned following output:", msg.content);
+      } else if (msg.msg_type == "Error") {
+        console.log("Python failed with the following traceback:", msg.traceback)
+      }
+    }
+    var comm = HoloViews.comm_manager.get_client_comm(this.plot_id, this.id+'_client', ack_callback);
+    return comm
+  }
+}
+
+HoloViewsWidget.prototype.msg_handler = function(msg) {
+  var metadata = msg.metadata;
+  if ((metadata.msg_type == "Ready")) {
+    if (metadata.content) {
+      console.log("Python callback returned following output:", metadata.content);
+    }
+	return;
+  } else if (metadata.msg_type == "Error") {
+    console.log("Python failed with the following traceback:", metadata.traceback)
+    return
+  }
+  this.process_msg(msg)
+}
+
+HoloViewsWidget.prototype.process_msg = function(msg) {
+}
+
+function SelectionWidget(frames, id, slider_ids, keyMap, dim_vals, notFound, load_json, mode, cached, json_path, dynamic, plot_id){
+  this.frames = frames;
+  this.id = id;
+  this.plot_id = plot_id;
+  this.slider_ids = slider_ids;
+  this.keyMap = keyMap
+  this.current_frame = 0;
+  this.current_vals = dim_vals;
+  this.load_json = load_json;
+  this.mode = mode;
+  this.notFound = notFound;
+  this.cached = cached;
+  this.dynamic = dynamic;
+  this.cache = {};
+  this.json_path = json_path;
+  this.init_slider(this.current_vals[0]);
+  this.queue = [];
+  this.wait = false;
+  if (!this.cached || this.dynamic) {
+    this.comm = this.init_comms();
+  }
+}
+
+SelectionWidget.prototype = new HoloViewsWidget;
+
+
+SelectionWidget.prototype.get_key = function(current_vals) {
+  var key = "(";
+  for (var i=0; i<this.slider_ids.length; i++)
+  {
+    var val = this.current_vals[i];
+    if (!(typeof val === 'string')) {
+      if (val % 1 === 0) { val = val.toFixed(1); }
+      else { val = val.toFixed(10); val = val.slice(0, val.length-1);}
+    }
+    key += "'" + val + "'";
+    if(i != this.slider_ids.length-1) { key += ', ';}
+    else if(this.slider_ids.length == 1) { key += ',';}
+  }
+  key += ")";
+  return this.keyMap[key];
+}
+
+SelectionWidget.prototype.set_frame = function(dim_val, dim_idx){
+  this.current_vals[dim_idx] = dim_val;
+  var key = this.current_vals;
+  if (!this.dynamic) {
+    key = this.get_key(key)
+  }
+  if (this.dynamic || !this.cached) {
+    if ((this.time !== undefined) && ((this.wait) && ((this.time + 10000) > Date.now()))) {
+      this.queue.push(key);
+      return
+    }
+    this.queue = [];
+    this.time = Date.now();
+    this.current_frame = key;
+    this.wait = true;
+    this.dynamic_update(key)
+  } else if (key !== undefined) {
+    this.update(key)
+  }
+}
+
+
+/* Define the ScrubberWidget class */
+function ScrubberWidget(frames, num_frames, id, interval, load_json, mode, cached, json_path, dynamic, plot_id){
+  this.slider_id = "_anim_slider" + id;
+  this.loop_select_id = "_anim_loop_select" + id;
+  this.id = id;
+  this.plot_id = plot_id;
+  this.interval = interval;
+  this.current_frame = 0;
+  this.direction = 0;
+  this.dynamic = dynamic;
+  this.timer = null;
+  this.load_json = load_json;
+  this.mode = mode;
+  this.cached = cached;
+  this.frames = frames;
+  this.cache = {};
+  this.length = num_frames;
+  this.json_path = json_path;
+  document.getElementById(this.slider_id).max = this.length - 1;
+  this.init_slider(0);
+  this.wait = false;
+  this.queue = [];
+  if (!this.cached || this.dynamic) {
+    this.comm = this.init_comms()
+  }
+}
+
+ScrubberWidget.prototype = new HoloViewsWidget;
+
+ScrubberWidget.prototype.set_frame = function(frame){
+  this.current_frame = frame;
+  var widget = document.getElementById(this.slider_id);
+  if (widget === null) {
+    this.pause_animation();
+    return
+  }
+  widget.value = this.current_frame;
+  if (this.dynamic || !this.cached) {
+    if ((this.time !== undefined) && ((this.wait) && ((this.time + 10000) > Date.now()))) {
+      this.queue.push(frame);
+      return
+    }
+    this.queue = [];
+    this.time = Date.now();
+    this.wait = true;
+    this.dynamic_update(frame)
+  } else {
+    this.update(frame)
+  }
+}
+
+ScrubberWidget.prototype.get_loop_state = function(){
+  var button_group = document[this.loop_select_id].state;
+  for (var i = 0; i < button_group.length; i++) {
+    var button = button_group[i];
+    if (button.checked) {
+      return button.value;
+    }
+  }
+  return undefined;
+}
+
+
+ScrubberWidget.prototype.next_frame = function() {
+  this.set_frame(Math.min(this.length - 1, this.current_frame + 1));
+}
+
+ScrubberWidget.prototype.previous_frame = function() {
+  this.set_frame(Math.max(0, this.current_frame - 1));
+}
+
+ScrubberWidget.prototype.first_frame = function() {
+  this.set_frame(0);
+}
+
+ScrubberWidget.prototype.last_frame = function() {
+  this.set_frame(this.length - 1);
+}
+
+ScrubberWidget.prototype.slower = function() {
+  this.interval /= 0.7;
+  if(this.direction > 0){this.play_animation();}
+  else if(this.direction < 0){this.reverse_animation();}
+}
+
+ScrubberWidget.prototype.faster = function() {
+  this.interval *= 0.7;
+  if(this.direction > 0){this.play_animation();}
+  else if(this.direction < 0){this.reverse_animation();}
+}
+
+ScrubberWidget.prototype.anim_step_forward = function() {
+  if(this.current_frame < this.length - 1){
+    this.next_frame();
+  }else{
+    var loop_state = this.get_loop_state();
+    if(loop_state == "loop"){
+      this.first_frame();
+    }else if(loop_state == "reflect"){
+      this.last_frame();
+      this.reverse_animation();
+    }else{
+      this.pause_animation();
+      this.last_frame();
+    }
+  }
+}
+
+ScrubberWidget.prototype.anim_step_reverse = function() {
+  if(this.current_frame > 0){
+    this.previous_frame();
+  } else {
+    var loop_state = this.get_loop_state();
+    if(loop_state == "loop"){
+      this.last_frame();
+    }else if(loop_state == "reflect"){
+      this.first_frame();
+      this.play_animation();
+    }else{
+      this.pause_animation();
+      this.first_frame();
+    }
+  }
+}
+
+ScrubberWidget.prototype.pause_animation = function() {
+  this.direction = 0;
+  if (this.timer){
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+}
+
+ScrubberWidget.prototype.play_animation = function() {
+  this.pause_animation();
+  this.direction = 1;
+  var t = this;
+  if (!this.timer) this.timer = setInterval(function(){t.anim_step_forward();}, this.interval);
+}
+
+ScrubberWidget.prototype.reverse_animation = function() {
+  this.pause_animation();
+  this.direction = -1;
+  var t = this;
+  if (!this.timer) this.timer = setInterval(function(){t.anim_step_reverse();}, this.interval);
+}
+
+function extend(destination, source) {
+  for (var k in source) {
+    if (source.hasOwnProperty(k)) {
+      destination[k] = source[k];
+    }
+  }
+  return destination;
+}
+
+function update_widget(widget, values) {
+  if (widget.hasClass("ui-slider")) {
+    widget.slider('option', {
+      min: 0,
+      max: values.length-1,
+      dim_vals: values,
+      value: 0,
+      dim_labels: values
+    })
+    widget.slider('option', 'slide').call(widget, event, {value: 0})
+  } else {
+    widget.empty();
+    for (var i=0; i<values.length; i++){
+      widget.append($("<option>", {
+        value: i,
+        text: values[i]
+      }))
+    };
+    widget.data('values', values);
+    widget.data('value', 0);
+    widget.trigger("change");
+  };
+}
+
+function init_slider(id, plot_id, dim, values, next_vals, labels, dynamic, step, value, next_dim,
+                     dim_idx, delay, jQueryUI_CDN, UNDERSCORE_CDN) {
+  // Slider JS Block START
+  function loadcssfile(filename){
+    var fileref=document.createElement("link")
+    fileref.setAttribute("rel", "stylesheet")
+    fileref.setAttribute("type", "text/css")
+    fileref.setAttribute("href", filename)
+    document.getElementsByTagName("head")[0].appendChild(fileref)
+  }
+  loadcssfile("https://code.jquery.com/ui/1.10.4/themes/smoothness/jquery-ui.css");
+  /* Check if jQuery and jQueryUI have been loaded
+     otherwise load with require.js */
+  var jQuery = window.jQuery,
+    // check for old versions of jQuery
+    oldjQuery = jQuery && !!jQuery.fn.jquery.match(/^1\.[0-4](\.|$)/),
+    jquery_path = '',
+    paths = {},
+    noConflict;
+  var jQueryUI = jQuery.ui;
+  // check for jQuery
+  if (!jQuery || oldjQuery) {
+    // load if it's not available or doesn't meet min standards
+    paths.jQuery = jQuery;
+    noConflict = !!oldjQuery;
+  } else {
+    // register the current jQuery
+    define('jquery', [], function() { return jQuery; });
+  }
+  if (!jQueryUI) {
+    paths.jQueryUI = jQueryUI_CDN.slice(null, -3);
+  } else {
+    define('jQueryUI', [], function() { return jQuery.ui; });
+  }
+  paths.underscore = UNDERSCORE_CDN.slice(null, -3);
+  var jquery_require = {
+    paths: paths,
+    shim: {
+      "jQueryUI": {
+        exports:"$",
+        deps: ['jquery']
+      },
+      "underscore": {
+        exports: '_'
+      }
+    }
+  }
+  require.config(jquery_require);
+  require(["jQueryUI", "underscore"], function(jUI, _){
+    if (noConflict) $.noConflict(true);
+    var vals = values;
+    if (dynamic && vals.constructor === Array) {
+      var default_value = parseFloat(value);
+      var min = parseFloat(vals[0]);
+      var max = parseFloat(vals[vals.length-1]);
+      var wstep = step;
+      var wlabels = [default_value];
+      var init_label = default_value;
+    } else {
+      var min = 0;
+      if (dynamic) {
+        var max = Object.keys(vals).length - 1;
+        var init_label = labels[value];
+        var default_value = values[value];
+      } else {
+        var max = vals.length - 1;
+        var init_label = labels[value];
+        var default_value = value;
+      }
+      var wstep = 1;
+      var wlabels = labels;
+    }
+    function adjustFontSize(text) {
+      var width_ratio = (text.parent().width()/8)/text.val().length;
+      var size = Math.min(0.9, Math.max(0.6, width_ratio))+'em';
+      text.css('font-size', size);
+    }
+    var slider = $('#_anim_widget'+id+'_'+dim);
+    slider.slider({
+      animate: "fast",
+      min: min,
+      max: max,
+      step: wstep,
+      value: default_value,
+      dim_vals: vals,
+      dim_labels: wlabels,
+      next_vals: next_vals,
+      slide: function(event, ui) {
+        var vals = slider.slider("option", "dim_vals");
+        var next_vals = slider.slider("option", "next_vals");
+        var dlabels = slider.slider("option", "dim_labels");
+        if (dynamic) {
+          var dim_val = ui.value;
+          if (vals.constructor === Array) {
+            var label = ui.value;
+          } else {
+            var label = dlabels[ui.value];
+          }
+        } else {
+          var dim_val = vals[ui.value];
+          var label = dlabels[ui.value];
+        }
+        var text = $('#textInput'+id+'_'+dim);
+        text.val(label);
+        adjustFontSize(text);
+        HoloViews.index[plot_id].set_frame(dim_val, dim_idx);
+        if (Object.keys(next_vals).length > 0) {
+          var new_vals = next_vals[dim_val];
+          var next_widget = $('#_anim_widget'+id+'_'+next_dim);
+          update_widget(next_widget, new_vals);
+        }
+      }
+    });
+    slider.keypress(function(event) {
+      if (event.which == 80 || event.which == 112) {
+        var start = slider.slider("option", "value");
+        var stop =  slider.slider("option", "max");
+        for (var i=start; i<=stop; i++) {
+          var delay = i*delay;
+          $.proxy(function doSetTimeout(i) { setTimeout($.proxy(function() {
+            var val = {value:i};
+            slider.slider('value',i);
+            slider.slider("option", "slide")(null, val);
+          }, slider), delay);}, slider)(i);
+        }
+      }
+      if (event.which == 82 || event.which == 114) {
+        var start = slider.slider("option", "value");
+        var stop =  slider.slider("option", "min");
+        var count = 0;
+        for (var i=start; i>=stop; i--) {
+          var delay = count*delay;
+          count = count + 1;
+          $.proxy(function doSetTimeout(i) { setTimeout($.proxy(function() {
+            var val = {value:i};
+            slider.slider('value',i);
+            slider.slider("option", "slide")(null, val);
+          }, slider), delay);}, slider)(i);
+        }
+      }
+    });
+    var textInput = $('#textInput'+id+'_'+dim)
+    textInput.val(init_label);
+    adjustFontSize(textInput);
+  });
+}
+
+function init_dropdown(id, plot_id, dim, vals, value, next_vals, labels, next_dim, dim_idx, dynamic) {
+  var widget = $("#_anim_widget"+id+'_'+dim);
+  widget.data('values', vals)
+  for (var i=0; i<vals.length; i++){
+    if (dynamic) {
+      var val = vals[i];
+    } else {
+      var val = i;
+    }
+    widget.append($("<option>", {
+      value: val,
+      text: labels[i]
+    }));
+  };
+  widget.data("next_vals", next_vals);
+  widget.val(value);
+  widget.on('change', function(event, ui) {
+    if (dynamic) {
+      var dim_val = parseInt(this.value);
+    } else {
+      var dim_val = $.data(this, 'values')[this.value];
+    }
+    var next_vals = $.data(this, "next_vals");
+    if (Object.keys(next_vals).length > 0) {
+      var new_vals = next_vals[dim_val];
+      var next_widget = $('#_anim_widget'+id+'_'+next_dim);
+      update_widget(next_widget, new_vals);
+    }
+    var widgets = HoloViews.index[plot_id]
+    if (widgets) {
+      widgets.set_frame(dim_val, dim_idx);
+    }
+  });
+}
+
+
+if (window.HoloViews === undefined) {
+  window.HoloViews = {}
+  window.PyViz = window.HoloViews
+} else if (window.PyViz === undefined) {
+  window.PyViz = window.HoloViews
+}
+
+
+var _namespace = {
+  init_slider: init_slider,
+  init_dropdown: init_dropdown,
+  comms: {},
+  comm_status: {},
+  index: {},
+  plot_index: {},
+  kernels: {},
+  receivers: {}
+}
+
+for (var k in _namespace) {
+  if (!(k in window.HoloViews)) {
+    window.HoloViews[k] = _namespace[k];
+  }
+}
+
+// Define Bokeh specific subclasses
+function BokehSelectionWidget() {
+  SelectionWidget.apply(this, arguments);
+}
+
+function BokehScrubberWidget() {
+  ScrubberWidget.apply(this, arguments);
+}
+
+// Let them inherit from the baseclasses
+BokehSelectionWidget.prototype = Object.create(SelectionWidget.prototype);
+BokehScrubberWidget.prototype = Object.create(ScrubberWidget.prototype);
+
+// Define methods to override on widgets
+var BokehMethods = {
+  update_cache : function(){
+    for (var index in this.frames) {
+      this.frames[index] = JSON.parse(this.frames[index]);
+    }
+  },
+  update : function(current){
+    if (current === undefined) {
+      return;
+    }
+    var data = this.frames[current];
+    if (data !== undefined) {
+      if (data.root in HoloViews.plot_index) {
+        var doc = HoloViews.plot_index[data.root].model.document;
+      } else {
+        var doc = Bokeh.index[data.root].model.document;
+      }
+      doc.apply_json_patch(data.content);
+    }
+  },
+  init_comms: function() {
+    if (Bokeh.protocol !== undefined) {
+      this.receiver = new Bokeh.protocol.Receiver()
+    } else {
+      this.receiver = null;
+    }
+    return HoloViewsWidget.prototype.init_comms.call(this);
+  },
+  process_msg : function(msg) {
+    if (this.plot_id in HoloViews.plot_index) {
+      var doc = HoloViews.plot_index[this.plot_id].model.document;
+    } else {
+      var doc = Bokeh.index[this.plot_id].model.document;
+    }
+    if (this.receiver === null) { return }
+    var receiver = this.receiver;
+    if (msg.buffers.length > 0) {
+      receiver.consume(msg.buffers[0].buffer)
+    } else {
+      receiver.consume(msg.content.data)
+    }
+    const comm_msg = receiver.message;
+    if ((comm_msg != null) && (doc != null)) {
+      doc.apply_json_patch(comm_msg.content, comm_msg.buffers)
+    }
+  }
+}
+
+// Extend Bokeh widgets with backend specific methods
+extend(BokehSelectionWidget.prototype, BokehMethods);
+extend(BokehScrubberWidget.prototype, BokehMethods);
+
+window.HoloViews.BokehSelectionWidget = BokehSelectionWidget
+window.HoloViews.BokehScrubberWidget = BokehScrubberWidget
+</script>
+<script type="text/javascript">
+    function JupyterCommManager() {
+    }
+
+    JupyterCommManager.prototype.register_target = function(plot_id, comm_id, msg_handler) {
+      if (window.comm_manager || ((window.Jupyter !== undefined) && (Jupyter.notebook.kernel != null))) {
+        var comm_manager = window.comm_manager || Jupyter.notebook.kernel.comm_manager;
+        comm_manager.register_target(comm_id, function(comm) {
+          comm.on_msg(msg_handler);
+        });
+      } else if ((plot_id in window.PyViz.kernels) && (window.PyViz.kernels[plot_id])) {
+        window.PyViz.kernels[plot_id].registerCommTarget(comm_id, function(comm) {
+          comm.onMsg = msg_handler;
+        });
+      }
+    }
+
+    JupyterCommManager.prototype.get_client_comm = function(plot_id, comm_id, msg_handler) {
+      if (comm_id in window.PyViz.comms) {
+        return window.PyViz.comms[comm_id];
+      } else if (window.comm_manager || ((window.Jupyter !== undefined) && (Jupyter.notebook.kernel != null))) {
+        var comm_manager = window.comm_manager || Jupyter.notebook.kernel.comm_manager;
+        var comm = comm_manager.new_comm(comm_id, {}, {}, {}, comm_id);
+        if (msg_handler) {
+          comm.on_msg(msg_handler);
+        }
+      } else if ((plot_id in window.PyViz.kernels) && (window.PyViz.kernels[plot_id])) {
+        var comm = window.PyViz.kernels[plot_id].connectToComm(comm_id);
+        comm.open();
+        if (msg_handler) {
+          comm.onMsg = msg_handler;
+        }
+      }
+
+      window.PyViz.comms[comm_id] = comm;
+      return comm;
+    }
+
+    window.PyViz.comm_manager = new JupyterCommManager();
+    </script>
+
+<link rel="stylesheet" href="https://cdn.bokeh.org/bokeh/release/bokeh-1.0.4.min.css">
+<link rel="stylesheet" href="https://cdn.bokeh.org/bokeh/release/bokeh-widgets-1.0.4.min.css">
+<link rel="stylesheet" href="https://cdn.bokeh.org/bokeh/release/bokeh-tables-1.0.4.min.css">
+<link rel="stylesheet" href="https://maxcdn.bootstrapcdn.com/bootstrap/3.3.6/css/bootstrap.min.css">
+<link rel="stylesheet" href="https://code.jquery.com/ui/1.10.4/themes/smoothness/jquery-ui.css">
+<style>div.hololayout {
+  display: flex;
+  align-items: center;
+  margin: 0;
+}
+
+div.holoframe {
+  width: 75%;
+}
+
+div.holowell {
+  display: flex;
+  align-items: center;
+}
+
+form.holoform {
+  background-color: #fafafa;
+  border-radius: 5px;
+  overflow: hidden;
+  padding-left: 0.8em;
+  padding-right: 0.8em;
+  padding-top: 0.4em;
+  padding-bottom: 0.4em;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.05);
+  margin-bottom: 20px;
+  border: 1px solid #e3e3e3;
+}
+
+div.holowidgets {
+  padding-right: 0;
+  width: 25%;
+}
+
+div.holoslider {
+  min-height: 0 !important;
+  height: 0.8em;
+  width: 100%;
+}
+
+div.holoformgroup {
+  padding-top: 0.5em;
+  margin-bottom: 0.5em;
+}
+
+div.hologroup {
+  padding-left: 0;
+  padding-right: 0.8em;
+  width: 100%;
+}
+
+.holoselect {
+  width: 92%;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.holotext {
+  padding-left:  0.5em;
+  padding-right: 0;
+  width: 100%;
+}
+
+.holowidgets .ui-resizable-se {
+  visibility: hidden
+}
+
+.holoframe > .ui-resizable-se {
+  visibility: hidden
+}
+
+.holowidgets .ui-resizable-s {
+  visibility: hidden
+}
+
+
+/* CSS rules for noUISlider based slider used by JupyterLab extension  */
+
+.noUi-handle {
+  width: 20px !important;
+  height: 20px !important;
+  left: -5px !important;
+  top: -5px !important;
+}
+
+.noUi-handle:before, .noUi-handle:after {
+  visibility: hidden;
+  height: 0px;
+}
+
+.noUi-target {
+  margin-left: 0.5em;
+  margin-right: 0.5em;
+}
+
+div.bk-hbox {
+    display: flex;
+    justify-content: center;
+}
+
+div.bk-hbox div.bk-plot {
+    padding: 8px;
+}
+
+div.bk-hbox div.bk-data-table {
+    padding: 20px;
+}
+</style><div style='display: table; margin: 0 auto;'>
+
+
+
+
+
+
+  <div class="bk-root" id="7953064a-bbc8-4ab8-918e-e60f7094d613" data-root-id="17843"></div>
+
+<script type="text/javascript">
+  (function(root) {
+  function embed_document(root) {
+    
+  var docs_json = {"af9c1d18-01a3-48a0-896f-5161fa88ffe0":{"roots":{"references":[{"attributes":{"below":[{"id":"17851","type":"LinearAxis"}],"left":[{"id":"17856","type":"LinearAxis"}],"min_border_bottom":10,"min_border_left":10,"min_border_right":10,"min_border_top":10,"plot_height":400,"plot_width":550,"renderers":[{"id":"17851","type":"LinearAxis"},{"id":"17855","type":"Grid"},{"id":"17856","type":"LinearAxis"},{"id":"17860","type":"Grid"},{"id":"17870","type":"BoxAnnotation"},{"id":"17894","type":"Legend"},{"id":"17886","type":"GlyphRenderer"},{"id":"17902","type":"GlyphRenderer"},{"id":"17894","type":"Legend"}],"right":[{"id":"17894","type":"Legend"}],"title":{"id":"17842","type":"Title"},"toolbar":{"id":"17866","type":"Toolbar"},"x_range":{"id":"17839","type":"Range1d"},"x_scale":{"id":"17847","type":"LinearScale"},"y_range":{"id":"17840","type":"Range1d"},"y_scale":{"id":"17849","type":"LinearScale"}},"id":"17843","subtype":"Figure","type":"Plot"},{"attributes":{},"id":"17857","type":"BasicTicker"},{"attributes":{"plot":null,"text":"","text_color":{"value":"black"},"text_font_size":{"value":"12pt"}},"id":"17842","type":"Title"},{"attributes":{"callback":null,"data":{"x":[0,5200],"y":[0,5200]},"selected":{"id":"17897","type":"Selection"},"selection_policy":{"id":"17912","type":"UnionRenderers"}},"id":"17896","type":"ColumnDataSource"},{"attributes":{"label":{"field":"Correct_result"},"renderers":[{"id":"17886","type":"GlyphRenderer"}]},"id":"17895","type":"LegendItem"},{"attributes":{},"id":"17847","type":"LinearScale"},{"attributes":{"line_alpha":0.1,"line_color":"black","line_width":0.5,"x":{"field":"x"},"y":{"field":"y"}},"id":"17900","type":"Line"},{"attributes":{"factors":["sat","unsat"],"palette":["#e41a1c","#377eb8"]},"id":"17879","type":"CategoricalColorMapper"},{"attributes":{"source":{"id":"17896","type":"ColumnDataSource"}},"id":"17903","type":"CDSView"},{"attributes":{},"id":"17861","type":"SaveTool"},{"attributes":{},"id":"17912","type":"UnionRenderers"},{"attributes":{"callback":null,"renderers":[{"id":"17886","type":"GlyphRenderer"}],"tooltips":[["manyglucose4.1-57-blk-execs=0.5-margin=20-a","@{manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_a_colon_Real_time}"],["manyglucose4.1-57-blk-execs=0.5-margin=20-c","@{manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_c_colon_Real_time}"],["Instance","@{Instance}"],["Correct result","@{Correct_result}"],["manyglucose4.1-57-blk-execs=0.5-margin=20-a:Result","@{manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_a_colon_Result}"],["manyglucose4.1-57-blk-execs=0.5-margin=20-c:Result","@{manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_c_colon_Result}"]]},"id":"17841","type":"HoverTool"},{"attributes":{"line_width":0.5,"x":{"field":"x"},"y":{"field":"y"}},"id":"17899","type":"Line"},{"attributes":{"click_policy":"mute","items":[{"id":"17895","type":"LegendItem"}],"location":[0,282],"plot":{"id":"17843","subtype":"Figure","type":"Plot"}},"id":"17894","type":"Legend"},{"attributes":{"grid_line_color":{"value":null},"plot":{"id":"17843","subtype":"Figure","type":"Plot"},"ticker":{"id":"17852","type":"BasicTicker"}},"id":"17855","type":"Grid"},{"attributes":{"overlay":{"id":"17870","type":"BoxAnnotation"}},"id":"17864","type":"BoxZoomTool"},{"attributes":{"callback":null,"end":5200.0,"reset_end":5200.0,"reset_start":0.0,"tags":[[["manyglucose4.1-57-blk-execs=0.5-margin=20-c:Real time","manyglucose4.1-57-blk-execs=0.5-margin=20-c",null]]]},"id":"17840","type":"Range1d"},{"attributes":{},"id":"17863","type":"WheelZoomTool"},{"attributes":{"axis_label":"Worst case of manyglucose","bounds":"auto","formatter":{"id":"17877","type":"BasicTickFormatter"},"major_label_orientation":"horizontal","plot":{"id":"17843","subtype":"Figure","type":"Plot"},"ticker":{"id":"17857","type":"BasicTicker"}},"id":"17856","type":"LinearAxis"},{"attributes":{"line_alpha":0.2,"line_color":"black","line_width":0.5,"x":{"field":"x"},"y":{"field":"y"}},"id":"17901","type":"Line"},{"attributes":{},"id":"17910","type":"UnionRenderers"},{"attributes":{"dimension":1,"grid_line_color":{"value":null},"plot":{"id":"17843","subtype":"Figure","type":"Plot"},"ticker":{"id":"17857","type":"BasicTicker"}},"id":"17860","type":"Grid"},{"attributes":{"source":{"id":"17880","type":"ColumnDataSource"}},"id":"17887","type":"CDSView"},{"attributes":{},"id":"17881","type":"Selection"},{"attributes":{},"id":"17849","type":"LinearScale"},{"attributes":{},"id":"17877","type":"BasicTickFormatter"},{"attributes":{},"id":"17865","type":"ResetTool"},{"attributes":{},"id":"17875","type":"BasicTickFormatter"},{"attributes":{"bottom_units":"screen","fill_alpha":{"value":0.5},"fill_color":{"value":"lightgrey"},"left_units":"screen","level":"overlay","line_alpha":{"value":1.0},"line_color":{"value":"black"},"line_dash":[4,4],"line_width":{"value":2},"plot":null,"render_mode":"css","right_units":"screen","top_units":"screen"},"id":"17870","type":"BoxAnnotation"},{"attributes":{"fill_alpha":{"value":0.2},"fill_color":{"field":"Correct_result","transform":{"id":"17879","type":"CategoricalColorMapper"}},"line_alpha":{"value":0.2},"line_color":{"field":"Correct_result","transform":{"id":"17879","type":"CategoricalColorMapper"}},"size":{"units":"screen","value":5},"x":{"field":"manyglucose4.1-57-blk-execs=0.5-margin=20-a:Real time"},"y":{"field":"manyglucose4.1-57-blk-execs=0.5-margin=20-c:Real time"}},"id":"17885","type":"Scatter"},{"attributes":{"callback":null,"data":{"Correct_result":["sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat"],"Instance":["instances/sat2018/Main/final/Soos/apn-sbox6-cut4-helpbox29","instances/sat2018/Main/final/Soos/apn-sbox6-cut4-helpbox30","instances/sr2019/new/Bebel/toughsat_23bits_1","instances/sat2018/Main/final/Johnson/sted1_0x0-330","instances/sat2018/Main/final/Zhou/si2-b03m-m800-03","instances/sat2018/Main/final/Soos/apn-sbox6-cut4-helpbox31","instances/sr2019/old/vmpc_36.renamed-as.sat05-1922-sc2005","instances/sat2018/Main/final/Zhou/si2-m4Dr2-m256-08","instances/sat2018/Main/final/Collatz/mod8-abd-yad.rules.7-7","instances/sat2018/Main/final/Collatz/less-cy-caa.rules.6-4","instances/sat2018/Main/final/Zhou/si2-r001-m200-00","instances/sat2018/Main/final/Zhou/si2-b03m-m400-03","instances/sat2018/Main/final/Collatz/less-cy-caa.rules.4-9","instances/sr2019/new/Bebel/toughsat_22bits_0","instances/sat2018/Main/final/Soos/apn-sbox6-cut5-helpbox26","instances/sat2018/Main/final/Soos/apn-sbox6-cut5-helpbox28","instances/sat2018/Main/final/Soos/apn-sbox6-cut5-helpbox29","instances/sr2019/new/Bebel/toughsat_22bits_1","instances/sr2019/new/Bebel/toughsat_23bits_0","instances/sat2018/Main/final/Collatz/full-cy-caa.rules.7-7","instances/sat2018/Main/final/Collatz/full-by-za.rules.5-7","instances/sat2018/Main/final/Zhou/si2-b06m-m1000-03","instances/sat2018/Main/final/Soos/apn-sbox6-cut4-helpbox28","instances/sat2018/Main/final/Soos/apn-sbox6-cut4-helpbox26","instances/sat2018/Main/final/Zhou/ramsey-30-4","instances/sat2018/Main/final/Soos/apn-sbox5-cut5-symmbreak","instances/sat2018/Main/final/Soos/apn-sbox5-cut4-symmbreak","instances/sat2018/Main/final/Soos/apn-sbox5-cut3-symmbreak","instances/sat2018/Main/final/Zhou/bibd-8-70-35-4-15_glb","instances/sat2018/Main/final/Soos/apn-sbox6-cut3-helpbox26","instances/sat2018/Main/final/Zhou/bibd-19-57-9-3-1_glb","instances/sat2018/Main/final/Soos/apn-sbox6-cut3-helpbox28","instances/sat2018/Main/final/Soos/apn-sbox6-cut3-helpbox29","instances/sat2018/Main/final/Soos/apn-sbox6-cut3-helpbox30","instances/sat2018/Main/final/Soos/apn-sbox6-cut3-helpbox31","instances/sat2018/Main/final/Zhou/frb35-17-5-mgd_ext","instances/sat2018/Main/final/Zhou/bibd-16-80-15-3-2_glb","instances/sat2018/Main/final/Zhou/frb35-17-5_ext","instances/sat2018/Main/final/Zhou/ramsey-32-4","instances/sat2018/Main/final/Johnson/sted5_0x24204-60","instances/sat2018/Main/final/Zhou/lei450-05b-05","instances/sat2018/Main/final/Zhou/magicSquare-8_glb","instances/sat2018/Main/final/Johnson/sted5_0x1e3-20","instances/sat2018/Main/final/Zhou/magicSquare-9_glb","instances/sat2018/Main/final/Johnson/sted5_0x0-60","instances/sat2018/Main/final/Johnson/sted5_0x0-50","instances/sat2018/Main/final/Johnson/sted5_0x0-40","instances/sat2018/Main/final/Zhou/ortholatin-7","instances/sat2018/Main/final/Zhou/patat-08-comp-3","instances/sat2018/Main/final/Johnson/sted1_0x24204-330","instances/sat2018/Main/final/Soos/apn-sbox6-cut5-helpbox30","instances/sat2018/Main/final/Zhou/queen8-8-9","instances/sat2018/Main/final/Johnson/sted1_0x1e3-100","instances/sat2018/Main/final/Johnson/sted5_0x24204-50","instances/sr2019/new/Bebel/toughsat_23bits_2","instances/sat2018/Main/final/Zhou/si2-r001-m200-09","instances/sr2019/new/Bebel/toughsat_24bits_0","instances/sr2019/new/Savicky/size_5_5_5_i272_r12","instances/sr2019/new/Savicky/size_5_5_5_i260_r12","instances/sr2019/new/Savicky/size_5_5_5_i251_r12","instances/sr2019/new/Savicky/size_5_5_5_i235_r12","instances/sr2019/new/Savicky/size_5_5_5_i223_r12","instances/sr2019/new/Savicky/size_5_5_5_i218_r12","instances/sr2019/new/Savicky/size_5_5_5_i198_r12","instances/sr2019/new/Savicky/size_5_5_5_i171_r12","instances/sr2019/new/Skladanivskyy/sha1r17m145ABCD","instances/sr2019/new/Savicky/size_5_5_5_i116_r12","instances/sr2019/new/Savicky/size_5_5_5_i044_r12","instances/sr2019/new/Savicky/size_5_5_5_i003_r12","instances/sr2019/new/Zaikin/Grain_no_init_ver1_out200_known_last104_0","instances/sr2019/new/Zaikin/Grain_no_init_ver1_out200_known_last105_0","instances/sr2019/old/Schur_160_5_d38-sc2016","instances/sr2019/new/Zaikin/MASG0_72_keystream76_0","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.triangular-longer_false-unreach-call.i-witness","instances/sr2019/old/T169.1.0-sc2017","instances/sr2019/new/Savicky/size_5_5_5_i063_r12","instances/sr2019/new/Skladanivskyy/sha1r17m145ABCD_p","instances/sr2019/new/Skladanivskyy/sha1r17m146ABCD","instances/sr2019/new/Skladanivskyy/sha1r17m146ABCD_p","instances/sr2019/new/Zaikin/ASG_96_len112_known_last12_2","instances/sr2019/new/Zaikin/ASG_72_keystream76_2","instances/sr2019/new/Zaikin/ASG_72_keystream76_1","instances/sr2019/new/Skladanivskyy/sha1r17m75a_p","instances/sr2019/new/Skladanivskyy/sha1r17m75a","instances/sr2019/new/Skladanivskyy/sha1r17m72a_p","instances/sr2019/new/Skladanivskyy/sha1r17m72a","instances/sr2019/new/Skladanivskyy/sha1r17m67a_p","instances/sr2019/new/Skladanivskyy/sha1r17m67a","instances/sr2019/new/Skladanivskyy/sha1r17m66a_p","instances/sr2019/new/Skladanivskyy/sha1r17m66a","instances/sr2019/new/Skladanivskyy/sha1r17m63a_p","instances/sr2019/new/Skladanivskyy/sha1r17m63a","instances/sr2019/new/Skladanivskyy/sha1r17m149ABCD_p","instances/sr2019/new/Skladanivskyy/sha1r17m149ABCD","instances/sr2019/new/Skladanivskyy/sha1r17m148ABCD_p","instances/sr2019/new/Skladanivskyy/sha1r17m148ABCD","instances/sr2019/new/Skladanivskyy/sha1r17m147ABCD_p","instances/sr2019/new/Skladanivskyy/sha1r17m147ABCD","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.sigma_false-unreach-call.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.race-4_2-thread_local_vars_false-unreach-call.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.queue_longer_false-unreach-call.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_3_8_false-unreach-call_true-termination.i-witness","instances/sr2019/old/aes_32_3_keyfind_1-sc2011","instances/sr2019/old/ak128astepbg2msaig-sc2016","instances/sr2019/old/ak128modasbg2asisc-sc2016","instances/sr2019/old/apn-sbox6-cut4-helpbox31-sc2018","instances/sr2019/new/Bebel/toughsat_30bits_0","instances/sr2019/new/Bebel/toughsat_29bits_0","instances/sr2019/new/Bebel/toughsat_28bits_0","instances/sr2019/new/Bebel/toughsat_27bits_0","instances/sr2019/new/Bebel/toughsat_26bits_3","instances/sr2019/new/Bebel/toughsat_26bits_2","instances/sr2019/new/Bebel/toughsat_26bits_1","instances/sr2019/new/Bebel/toughsat_26bits_0","instances/sr2019/new/Bebel/toughsat_25bits_3","instances/sr2019/new/Bebel/toughsat_25bits_2","instances/sr2019/new/Bebel/toughsat_25bits_1","instances/sr2019/new/Bebel/toughsat_25bits_0","instances/sr2019/new/Bebel/toughsat_24bits_3","instances/sr2019/new/Bebel/toughsat_24bits_2","instances/sr2019/new/Bebel/toughsat_24bits_1","instances/sr2019/old/aes_24_4_keyfind_5-sc2014","instances/sr2019/new/Bebel/toughsat_23bits_3","instances/sr2019/old/aes_24_4_keyfind_2-sc2013","instances/sr2019/new/Zaikin/Mickey_out250_known_last147_0","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_3_7_false-unreach-call_true-termination.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_3_6_false-unreach-call_true-termination.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_2_8_false-unreach-call_true-termination.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_2_6_false-unreach-call_true-termination.i-witness","instances/sr2019/old/UCG-20-10p1-sc2009","instances/sr2019/old/UR-20-5p1-sc2009","instances/sr2019/new/Zaikin/MASG_72_keystream76_0","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.fib_bench_longest_false-unreach-call.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.barrier_3t_true-unreach-call.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.26_stack_cas_longer_false-unreach-call.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.25_stack_longest_false-unreach-call.i-witness","instances/sr2019/new/Chen/hcp_r26_26","instances/sr2019/new/Chen/hcp_r20_20","instances/sr2019/new/Chen/hcp_d12_12","instances/sr2019/new/Chen/hcp_CP14_14","instances/sr2019/old/UTI-20-10p1-sc2009","instances/sat2018/Main/final/Collatz/full-ax-xa.rules.7-7","instances/sr2019/new/Zaikin/Mickey_out250_known_last146_0","instances/sr2019/old/aaai10-planning-ipc5-pathways-17-step21-sc2011","instances/sr2019/new/Zaikin/Trivium_no_init_out350_known_last142_1","instances/sat2018/Main/final/Collatz/cz-d-4-7-5","instances/sr2019/new/Zhou/Subisomorphism-g10-g27_c18","instances/sr2019/old/atco_enc1_opt2_10_16-sc2014","instances/sat2018/Main/Heule/CNP-5-700","instances/sat2018/Main/Heule/CNP-5-600","instances/sat2018/Main/Heule/CNP-5-500","instances/sat2018/Main/Heule/CNP-5-400","instances/sat2018/Main/Heule/CNP-5-300","instances/sat2018/Main/Heule/CNP-5-200","instances/sat2018/Main/Heule/CNP-5-1900","instances/sat2018/Main/Heule/CNP-5-1800","instances/sat2018/Main/Heule/CNP-5-1700","instances/sat2018/Main/Heule/CNP-5-1600","instances/sat2018/Main/Heule/CNP-5-800","instances/sat2018/Main/Heule/CNP-5-1500","instances/sat2018/Main/Heule/CNP-5-1300","instances/sat2018/Main/Heule/CNP-5-1200","instances/sat2018/Main/Heule/CNP-5-1100","instances/sat2018/Main/Heule/CNP-5-1000","instances/sat2018/Main/Heule/CNP-5-100","instances/sat2018/Main/Heule/CNP-5-0","instances/sat2018/Main/Harder/ecarev-110-4099-22-30-7","instances/sat2018/Main/Harder/ecarev-110-4099-22-30-5","instances/sat2018/Main/Harder/ecarev-110-4099-22-30-4","instances/sat2018/Main/Harder/ecarev-110-4099-22-30-2","instances/sat2018/Main/Heule/CNP-5-1400","instances/sat2018/Main/Heule/CNP-5-900","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-10","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-1024","instances/sr2019/old/002-sc2013","instances/sr2019/old/003-sc2013","instances/sr2019/old/rbsat-v945c61409gyes9-sc2009","instances/sr2019/old/004-22-160-sc2014","instances/sr2019/old/004-80-8-sc2014","instances/sr2019/old/satcoin-genesis-SAT-10-sc2018","instances/sr2019/old/sgen1-sat-180-100-sc2009","instances/sr2019/old/004-sc2013","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-9","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-8192","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-8","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-7","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-64","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-512","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-5","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-4096","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-4","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-32","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-3","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-256","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-2048","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-16","instances/sat2018/Main/Heusser/satcoin-genesis-SAT-128","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-8","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-7","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-6","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-5","instances/sat2018/Main/Chen/20180322_164241329_p_cnf_320_1120","instances/sat2018/Main/Chen/20180322_164238439_p_cnf_320_1120","instances/sat2018/Main/Chen/20180322_164226661_p_cnf_320_1120","instances/sat2018/Main/Chen/20180322_164226378_p_cnf_320_1120","instances/sat2018/Main/Chen/20180322_164224543_p_cnf_320_1120","instances/sat2018/Main/Chen/20180322_164223076_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_140833987_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_140827428_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_140826713_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_140824282_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_140823961_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_110707239_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_110706599_p_cnf_320_1120","instances/sat2018/Main/Chen/20180321_110704973_p_cnf_320_1120","instances/sr2019/old/squ_ali_s10x10_c39_abix_SAT-sc2017","instances/sr2019/old/58bits_13.dimacs-sr2015","instances/sr2019/old/stable-400-0.1-4-9876543214004-sc2014","instances/sr2019/old/6-4-6-sc2018","instances/sr2019/old/total-10-15-s-sc2007","instances/sr2019/old/62bits_14.dimacs-sr2015","instances/sr2019/old/vmpc_30-sc2007","instances/sr2019/old/vmpc_31-sc2007","instances/sr2019/old/vmpc_34.shuffled-as.sat05-1958-sc2005","instances/sat2018/Main/Chen/20180322_164241842_p_cnf_320_1120","instances/sr2019/old/atco_enc1_opt1_04_32-sc2014","instances/sat2018/Main/Chen/20180322_164245263_p_cnf_320_1120","instances/sat2018/Main/Chen/20180326_095804286_p_cnf_320_1120","instances/sr2019/old/006-23-96-sc2014","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-2","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-1","instances/sat2018/Main/Ehlers/ex187_10","instances/sat2018/Main/Ehlers/ex179_11","instances/sat2018/Main/Ehlers/ex175_20","instances/sat2018/Main/Ehlers/ex175_18","instances/sat2018/Main/Ehlers/ex175_17","instances/sat2018/Main/Ehlers/ex157_10","instances/sat2018/Main/Ehlers/ex067_10","instances/sat2018/Main/Ehlers/ex065_25","instances/sat2018/Main/Ehlers/ex045_7","instances/sat2018/Main/Ehlers/ex039_33","instances/sr2019/old/007-sc2013","instances/sat2018/Main/Ehlers/ex009_10","instances/sr2019/old/slp-synthesis-aes-top26-sc2011","instances/sr2019/old/008-80-8-sc2014","instances/sr2019/old/ACG-20-10p1-sc2009","instances/sr2019/old/20180322_164224543_p_cnf_320_1120-sc2018","instances/sr2019/old/20180326_095804936_p_cnf_320_1120-sc2018","instances/sr2019/old/26_stack_cas_longest_true-unreach-call.i-cbmc-u2-sc2016","instances/sat2018/Main/Chen/20180326_095805836_p_cnf_320_1120","instances/sat2018/Main/Chen/20180326_095804936_p_cnf_320_1120","instances/sat2018/Main/Chen/20180326_095801070_p_cnf_320_1120","instances/sr2019/old/partial-5-17-s-sc2007","instances/sat2018/Main/Konan/TimetableCNFEncoding_20_UNKNOWN","instances/sat2018/Main/Scheel/cms-scheel-md5-families-r24-c5-p2-7-8-15-19","instances/sat2018/Main/Zha/factoring54018521x562448657","instances/sat2018/Main/Zha/factoring39916801x54018521","instances/sat2018/Main/Zha/factoring29986577x29986577","instances/sat2018/Main/Zha/Karatsuba7654321x1234567","instances/sat2018/Main/Zha/Karatsuba6972593x13466917","instances/sat2018/Main/Zha/Karatsuba4477457x5308417","instances/sat2018/Main/Xiao/Nb8T63","instances/sat2018/Main/Xiao/Nb8T62","instances/sat2018/Main/Xiao/Nb8T60","instances/sr2019/new/Zhou/QuasiGroup-4-12_c18","instances/sat2018/Main/Zha/factoring87654321x12345678","instances/sr2019/old/ecarev-110-1031-23-40-8-sc2018","instances/sr2019/old/ex175_18-sc2018","instances/sr2019/old/ezfact64_6.shuffled-as.sat03-1522-sc2002","instances/sr2019/old/ezfact64_8.shuffled-as.sat03-1524-sc2002","instances/sr2019/new/Zaikin/ASG_96_len112_known_last12_2_u","instances/sat2018/Main/Xiao/Nb14T194","instances/sat2018/Main/Xiao/Nb13T166","instances/sat2018/Main/Xiao/Nb11T118","instances/sat2018/Main/Scheel/cms-scheel-md5-families-r24-c8-p0-3-5-6-14-16-18-19","instances/sr2019/new/Zhou/Tal-07_c18","instances/sr2019/old/partial-10-11-s-sc2007","instances/sr2019/old/ex175_17-sc2018","instances/sat2018/Main/Zha/factoring94418953x321534781","instances/sr2019/old/LABS_n066_goal005-sc2013","instances/sr2019/new/Zhou/Mario-t-hard-5_c18","instances/sr2019/new/Zaikin/Trivium_no_init_out350_known_last143_1","instances/sat2018/Main/final/Collatz/bz-X-4-7-6","instances/sr2019/old/atco_enc2_opt2_05_9-sc2014","instances/sat2018/Main/final/Collatz/bx-d-4-7-8","instances/sat2018/Main/final/Collatz/bx-d-4-7-6","instances/sat2018/Main/final/Collatz/ax-d-4-7-5","instances/sr2019/old/atco_enc2_opt2_10_21-sc2014","instances/sat2018/Main/final/Collatz/C3-2-31","instances/sr2019/old/LABS_n089_goal008-sc2013","instances/sr2019/old/b04_s_2_unknown_pre-sc2013","instances/sr2019/old/b04_s_unknown-sc2013","instances/sr2019/new/Zhou/Bibd-sc-10-03-08_c18","instances/sr2019/new/Zhou/CarSequencing-90-01_c18","instances/sr2019/new/Zhou/CarSequencing-90-02_c18","instances/sr2019/new/Zhou/Eternity-10-05_c18","instances/sr2019/new/Zhou/Eternity-10-06_c18","instances/sr2019/old/9_50-sc2017","instances/sr2019/old/cms-scheel-md5-families-r24-c8-p0-3-5-6-14-16-18-19-sc2018","instances/sr2019/new/Zhou/GracefulGraph-K04-P04_c18","instances/sr2019/new/Zhou/GracefulGraph-K05-P02_c18","instances/sr2019/old/LABS_n087_goal008-sc2013","instances/sr2019/old/course0.2_2018_3-sc2018","instances/sr2019/new/Zhou/Mario-t-hard-2_c18","instances/sat2018/Main/Scheel/cms-scheel-md5-families-r24-c4-p1-3-4-16","instances/sat2018/Main/Scheel/cms-scheel-md5-families-r24-c11-p1-4-6-9-10-11-13-15-17-18-19","instances/sr2019/new/Zaikin/ASG_96_len112_known_last13_2","instances/sr2019/new/Zhou/Tal-08_c18","instances/sat2018/Main/Ofer/course0.12_2018_3_3","instances/sat2018/Main/Ofer/course0.12_2018_3_1","instances/sat2018/Main/Mayer-Eichberger/6-4-6","instances/sat2018/Main/Mayer-Eichberger/6-3-8","instances/sat2018/Main/Mayer-Eichberger/10-3-13","instances/sr2019/new/vonHolten/b1904P1-8x8c6h5SAT","instances/sr2019/old/jgiraldezlevy.2200.9086.08.40.149-sr2015","instances/sr2019/new/vonHolten/b1904P1-8x8c6h7SAT","instances/sat2018/Main/Manthey/newton_3_6_false-unreach-call.i","instances/sr2019/old/manthey_DimacsSorter_37_3-sr2015","instances/sat2018/Main/Manthey/Problem14_label57_false-unreach-call.c","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c8-p2-3-4-5-7-12-16-19","instances/sr2019/new/vonHolten/b1904P3-8x8c11h7SAT","instances/sr2019/old/mrpp_6x6#12_24-sc2013","instances/sat2018/Main/Manthey/Problem14_label14_false-unreach-call.c","instances/sat2018/Main/Manthey/Problem11_label51_false-unreach-call.c","instances/sat2018/Main/Manthey/Problem11_label29_false-unreach-call.c","instances/sat2018/Main/Liang/sqrt_ineq_3.c","instances/sat2018/Main/Liang/sqrt_ineq_2.c","instances/sr2019/old/mrpp_8x8#20_24-sc2014","instances/sr2019/old/001-80-12-sc2014","instances/sr2019/old/ndhf_xits_19_UNKNOWN-sc2011","instances/sr2019/old/002-80-8-sc2014","instances/sr2019/old/par32-1-c.shuffled-as.sat03-1531-sc2002","instances/sr2019/old/mod4block_2vars_10gates_u2_autoenc-sc2009","instances/sat2018/Main/Ofer/course0.2_2018_3","instances/sat2018/Main/Ofer/course0.16_2018_3_5","instances/sr2019/new/Zhou/knight_16","instances/sr2019/new/Zhou/frb-40-19-1-mgd_c18","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c5-p0-7-10-15-19","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c5-p0-5-11-13-18","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c4-p6-13-17-19","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c4-p4-9-13-18","instances/sr2019/old/hitag2-8-60-0-0x880693399044612-25-SAT-sc2013","instances/sr2019/new/Zhou/knight_14","instances/sat2018/Main/Ofer/course0.2_2018_3_5","instances/sr2019/new/Zhou/knight_18","instances/sr2019/new/Zhou/knight_20","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c5-p1-8-13-18-19","instances/sat2018/Main/Porkhunov/Cake_8_16","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c5-p5-13-16-17-19","instances/sat2018/Main/Ofer/exams0.04_2017_9","instances/sat2018/Main/Ofer/exam_flat_0.04_2018_3","instances/sat2018/Main/Ofer/exam0.04_2018_3","instances/sr2019/old/gss-20-s100-sc2009","instances/sat2018/Main/Ofer/courses_flat_0.16_2017_9","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c6-p1-9-13-16-18-19","instances/sat2018/Main/Ofer/courses0.2_2017_9","instances/sat2018/Main/Ofer/course_flat_0.2_2018_3","instances/sat2018/Main/Ofer/course_flat_0.12_2018_3_1","instances/sat2018/Main/Ofer/exams_flat_0.04_2017_9","instances/sr2019/old/9dlx_vliw_at_b_iq8-sc2007","instances/sr2019/old/IBM_FV_2004_rule_batch_2_31_2_SAT_dat.k45.debugged-sc2012","instances/sr2019/old/Nb51T6-sc2018","instances/sr2019/old/QG7a-gensys-icl001.sat05-3822.reshuffled-07-sc2007","instances/sr2019/old/LABS_n071_goal001-sc2013","instances/sr2019/old/9pipe_k-sc2012","instances/sr2019/old/MUS-v310-4-sc2013","instances/sr2019/old/c6288mul.miter.shuffled-as.sat03-346-sc2002","instances/sr2019/old/SAT_dat.k100-sc2012","instances/sr2019/old/hwb-n26-03-S540351185.sat05-490.reshuffled-07-sc2007","instances/sr2019/old/hwmcc10-timeframe-expansion-k45-pdtpmspalu-tseitin-sc2011","instances/sr2019/old/hwmcc15deep-6s516r-k18-sc2017","instances/sr2019/old/hwmcc15deep-oski15a10b10s-k22-sc2017","instances/sr2019/old/k_unsat-sc2013","instances/sr2019/old/manthey_single-ordered-initialized-w50-b7-sr2015","instances/sr2019/old/maxxor032-sc2011","instances/sr2019/old/minxorminand128-sc2009","instances/sr2019/old/mod2c-3cage-unsat-10-2.sat05-2567.reshuffled-07-sc2007","instances/sr2019/old/mod2c-3cage-unsat-10-3.sat05-2568.reshuffled-07-sc2007","instances/sr2019/old/mulhs016-sc2009","instances/sr2019/old/newton.2.3.i.smt2-cvc4-sc2016","instances/sr2019/old/pb_300_10_lb_08-sc2014","instances/sr2019/old/ps_5000_21250_3_0_0.8_0_1.55_2-sc2017","instances/sr2019/old/rubikcube701-sc2017","instances/sr2019/old/rubikcube912-sc2017","instances/sr2019/old/sgen1-unsat-109-100-sc2009","instances/sr2019/old/uniqinv47prop-sc2018","instances/sr2019/old/tseitingrid7x160_shuffled-sc2016","instances/sr2019/old/total-10-15-u-sc2007","instances/sr2019/old/stone-width3chain-nmarkers-20_shuffled-sc2016","instances/sr2019/old/squ_any_s09x07_c27_abio_UNS-sc2017","instances/sr2019/old/sokoban-p20.sas.ex.15-sc2016","instances/sr2019/old/hwb-n26-01-S1957858365.shuffled-as.sat03-1622-sc2002","instances/sr2019/old/sokoban-p16.sas.ex.15-sc2016","instances/sr2019/old/snw_16_8_nopre-sc2016","instances/sr2019/old/snw_13_8_pre-sc2016","instances/sr2019/old/smulo032-sc2012","instances/sr2019/old/smtlib-qfbv-aigs-countbits128-tseitin-sc2011","instances/sr2019/old/slp-synthesis-aes-top21-sc2011","instances/sr2019/old/slp-synthesis-aes-bottom13-sc2011","instances/sr2019/old/snw_16_8_pre-sc2016","instances/sr2019/old/gto_p60c238-sc2018","instances/sr2019/old/gensys-icl005.shuffled-as.sat05-3826-sc2011","instances/sr2019/old/f6nidw-sc2012","instances/sr2019/old/b_unsat-sc2013","instances/sr2019/old/atco_enc3_opt2_10_12-sc2014","instances/sr2019/old/atco_enc1_opt2_20_12-sc2014","instances/sr2019/old/aes_equiv_encry_3_rounds.debugged-sc2012","instances/sr2019/old/ae_rphp095_04-sc2018","instances/sr2019/old/ablmulub2x32o-sc2016","instances/sr2019/old/blockpuzzle_5x10_s3_free4-sc2017","instances/sr2019/old/ablmulub16x4o-sc2016","instances/sr2019/old/UTI-20-5p0-sc2009","instances/sr2019/old/UTI-20-10p0-sc2009","instances/sr2019/old/T103.2.1-sc2017","instances/sr2019/old/SGI_30_60_28_40_2-dir.shuffled-as.sat03-124-sc2002","instances/sr2019/old/SGI_30_60_24_40_2-dir.shuffled-as.sat03-118-sc2002","instances/sr2019/old/SAT_dat.k85-sc2013","instances/sr2019/old/aaai10-planning-ipc5-TPP-21-step11-sc2011","instances/sr2019/old/QG7a-gensys-ukn002.sat05-3842.reshuffled-07-sc2007","instances/sr2019/old/blocks-blocks-36-0.120-NOTKNOWN-sc2011","instances/sr2019/old/bob12s06-sc2013","instances/sr2019/old/f10nidw-sc2012","instances/sr2019/old/ex051_9-sc2018","instances/sr2019/old/edges-024-4-5613555-1-00-sc2014","instances/sr2019/old/e_rphp035_05-sc2018","instances/sr2019/old/dp12u11.used-as.sat04-358-sc2004","instances/sr2019/old/dist6.c-sc2018","instances/sr2019/old/blocks-blocks-37-1.130-NOTKNOWN-sc2011","instances/sr2019/old/custmulsb2x32o-sc2016","instances/sr2019/old/ctl_4291_567_2_unsat_pre-sc2013","instances/sr2019/old/ctl_4291_567_2_unsat-sc2013","instances/sr2019/old/crafted_n11_d6_c3_num24-sc2013","instances/sr2019/old/countbitswegner128-sc2011","instances/sr2019/old/countbitssrl032-sc2009","instances/sr2019/old/connm-ue-csp-sat-n800-d0.02-s111845174.used-as.sat04-958-sc2011","instances/sr2019/old/ctl_4291_567_5_unsat_pre-sc2014","instances/sr2019/old/6s20-sc2013","instances/sat2018/Main/Biere/sdiv15prop","instances/sr2019/old/6s166-sc2013","instances/sat2018/Main/Liang/dist9.c","instances/sat2018/Main/Liang/dist8.c","instances/sat2018/Main/Liang/dist7.c","instances/sat2018/Main/Liang/dist6.c","instances/sat2018/Main/Liang/dist5.c","instances/sat2018/Main/Liang/dist4.c","instances/sat2018/Main/Liang/dist10.c","instances/sat2018/Main/Liang/assoc_mult_err_3.c","instances/sat2018/Main/Liang/quadratic_loose_error.c","instances/sat2018/Main/Jingchao/e_rphp096_04","instances/sat2018/Main/Jingchao/e_rphp065_04","instances/sat2018/Main/Jingchao/e_rphp056_05","instances/sat2018/Main/Jingchao/e_rphp055_04","instances/sat2018/Main/Jingchao/e_rphp035_05","instances/sat2018/Main/Jingchao/ae_rphp095_04","instances/sat2018/Main/Jingchao/ae_rphp075_04","instances/sat2018/Main/Jingchao/ae_rphp062_05","instances/sat2018/Main/Jingchao/ae_rphp056_05","instances/sat2018/Main/Jingchao/e_rphp065_05","instances/sat2018/Main/Jingchao/ae_rphp055_04","instances/sat2018/Main/Liang/quadratic_tight_error.c","instances/sat2018/Main/Manthey/Problem14_label20_true-unreach-call.c","instances/sat2018/Main/Porkhunov/mchess_20","instances/sat2018/Main/Porkhunov/mchess_19","instances/sat2018/Main/Porkhunov/mchess_18","instances/sat2018/Main/Porkhunov/mchess_17","instances/sat2018/Main/Porkhunov/mchess_16","instances/sat2018/Main/Porkhunov/mchess_15","instances/sat2018/Main/Manthey/terminator_03_true-unreach-call_true-termination.i","instances/sat2018/Main/Manthey/sqrt_Householder_pseudoconstant_true-unreach-call.c","instances/sat2018/Main/Manthey/Problem14_label19_true-unreach-call.c","instances/sat2018/Main/Manthey/pals_lcr.8_overflow_false-unreach-call.ufo.UNBOUNDED.pals.c","instances/sat2018/Main/Manthey/pals_lcr-var-start-time.5_true-unreach-call.ufo.UNBOUNDED.pals.c","instances/sat2018/Main/Manthey/pals_floodmax.5_overflow_false-unreach-call.ufo.UNBOUNDED.pals.c","instances/sat2018/Main/Manthey/newton_3_4_true-unreach-call.i","instances/sat2018/Main/Manthey/filter_iir_true-unreach-call.c","instances/sat2018/Main/Manthey/filter1_true-unreach-call.c","instances/sat2018/Main/Manthey/avg_true-unreach-call.i","instances/sat2018/Main/Manthey/Problem14_label55_true-unreach-call.c","instances/sat2018/Main/Manthey/Problem14_label48_true-unreach-call.c","instances/sat2018/Main/Manthey/pals_lcr-var-start-time.6_true-unreach-call.ufo.UNBOUNDED.pals.c","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c5-p1-5-10-12-18","instances/sat2018/Main/Jingchao/ae_rphp045_05","instances/sat2018/Main/Jingchao/a_rphp098_04","instances/sat2018/Main/Chowdhury/gto_p60c231_1","instances/sat2018/Main/Chowdhury/gto_p60c231","instances/sat2018/Main/Biere/uniqinv47prop","instances/sat2018/Main/Biere/uniqinv46prop","instances/sat2018/Main/Biere/uniqinv45prop","instances/sat2018/Main/Biere/uniqinv40prop","instances/sat2018/Main/Biere/uniqinv30prop","instances/sat2018/Main/Biere/uniqinv25prop","instances/sat2018/Main/Chowdhury/gto_p60c233","instances/sat2018/Main/Biere/uniqinv20prop","instances/sat2018/Main/Biere/udiv47prop","instances/sat2018/Main/Biere/udiv46prop","instances/sat2018/Main/Biere/udiv45prop","instances/sat2018/Main/Biere/udiv40prop","instances/sat2018/Main/Biere/udiv35prop","instances/sat2018/Main/Biere/sdiv20prop","instances/sat2018/Main/Biere/sdiv17prop","instances/sat2018/Main/Biere/sdiv16prop","instances/sat2018/Main/Biere/udiv48prop","instances/sat2018/Main/Jingchao/ae_rphp035_05","instances/sat2018/Main/Chowdhury/gto_p60c234","instances/sat2018/Main/Chowdhury/gto_p60c238","instances/sat2018/Main/Jingchao/a_rphp085_04","instances/sat2018/Main/Jingchao/a_rphp065_04","instances/sat2018/Main/Jingchao/a_rphp056_05","instances/sat2018/Main/Jingchao/a_rphp055_04","instances/sat2018/Main/Jingchao/a_rphp045_05","instances/sat2018/Main/Jingchao/a_rphp035_05","instances/sat2018/Main/Harder/ecarev-110-1031-23-40-3","instances/sat2018/Main/Ehlers/ex095_8","instances/sat2018/Main/Chowdhury/gto_p60c235","instances/sat2018/Main/Ehlers/ex051_9","instances/sat2018/Main/Ehlers/ex015_14","instances/sat2018/Main/Devriendt/queen8_12.col.12","instances/sat2018/Main/Devriendt/queen13_13.col.13","instances/sat2018/Main/Devriendt/queen12_12.col.12","instances/sat2018/Main/Devriendt/huck.col.11","instances/sat2018/Main/Chowdhury/gto_p60c243","instances/sat2018/Main/Chowdhury/gto_p60c241","instances/sat2018/Main/Chowdhury/gto_p60c239","instances/sat2018/Main/Ehlers/ex025_19","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c5-p1-8-9-16-19","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c6-p0-5-10-11-17-18","instances/sat2018/Main/Scheel/cms-scheel-md4-families-r24-c6-p2-4-9-16-17-19","instances/sr2019/new/Savicky/size_4_4_4_i3499_r8","instances/sr2019/new/Savicky/size_4_4_4_i2704_r8","instances/sr2019/new/Savicky/size_4_4_4_i0566_r8","instances/sr2019/new/Savicky/size_4_4_4_i0418_r8","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.square_5_true-unreach-call_true-termination.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.sine_8_true-unreach-call_true-termination.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_2_4_true-unreach-call_true-termination.i-witness","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_2_3_true-unreach-call_true-termination.i-witness","instances/sr2019/new/Savicky/size_4_4_4_i4096_r8","instances/sr2019/new/Manthey/sv-comp19_prop-reachsafety.newton_2_2_true-unreach-call_true-termination.i-witness","instances/sr2019/new/Biere/eqsparrc12bpdtlf12","instances/sr2019/new/Biere/eqsparcl12bpwtrc12","instances/sr2019/new/Biere/eqsparcl10bpwtrc10","instances/sr2019/new/Biere/eqbpwtrc10spctbk10","instances/sr2019/new/Biere/eqbpwtrc10bpdtlf10","instances/sr2019/new/Biere/eqbpwtcl10spwtcl10","instances/sr2019/new/Biere/eqbpdtlf14bpwtcl14","instances/sr2019/new/Biere/eqbpdtlf12bparrc12","instances/sr2019/new/Biere/eqspctbk12bpwtrc12","instances/sr2019/new/Biere/eqbparrc12spctbk12","instances/sr2019/new/Savicky/size_4_4_4_i4295_r8","instances/sr2019/new/Savicky/size_4_4_4_i4828_r8","instances/sr2019/old/6s139-sc2013","instances/sr2019/old/6s133-sc2014","instances/sr2019/old/6s126-opt-sc2014","instances/sr2019/old/11pipe_11_ooo-sc2011","instances/sr2019/new/vonHolten/b1904P3-8x8c11h7UNSAT","instances/sr2019/new/vonHolten/b1904P2-8x8c9h7UNSAT","instances/sr2019/new/Zhou/Subisomorphism-g10-g23_c18","instances/sr2019/new/Zhou/Pb-chnl20-21_c18","instances/sr2019/new/Savicky/size_4_4_4_i4473_r8","instances/sr2019/new/Zhou/Pb-chnl15-16_c18","instances/sr2019/new/Zhou/Haystacks-ext-12_c18","instances/sr2019/new/Zaikin/Trivium_no_init_out350_known_last143_1_u","instances/sr2019/new/Zaikin/Trivium_no_init_out350_known_last142_1_u","instances/sr2019/new/Zaikin/Mickey_out250_known_last147_0_u","instances/sr2019/new/Zaikin/Mickey_out250_known_last146_0_u","instances/sr2019/new/Zaikin/Grain_no_init_ver1_out200_known_last105_0_u","instances/sr2019/new/Zaikin/Grain_no_init_ver1_out200_known_last104_0_u","instances/sr2019/new/Zaikin/ASG_96_len112_known_last13_2_u","instances/sr2019/new/Zhou/Haystacks-ext-13_c18","instances/sr2019/new/Biere/cruxmiter32seed4","instances/sr2019/new/Biere/cruxmiter29seed9","instances/sr2019/new/Biere/cruxmiter29seed4","instances/sat2018/Main/final/CRIL/T107.2.0","instances/sat2018/Main/final/CRIL/T105.2.0","instances/sat2018/Main/final/CRIL/T103.2.0","instances/sat2018/Main/Zha/prime_200560490131","instances/sat2018/Main/Zha/prime_119218851371","instances/sat2018/Main/Xiao/Nb54T6","instances/sat2018/Main/Xiao/Nb52T6","instances/sat2018/Main/Xiao/Nb51T6","instances/sat2018/Main/final/CRIL/T116.2.0","instances/sat2018/Main/Xiao/Nb49T6","instances/sat2018/Main/Xiao/Nb44T6","instances/sat2018/Main/Xiao/Nb42T6","instances/sat2018/Main/Xiao/Nb39T6","instances/sat2018/Main/Xiao/Nb37T6","instances/sat2018/Main/Xiao/Nb29T6","instances/sat2018/Main/Xiao/Nb27T6","instances/sat2018/Main/Scheel/cms-scheel-md5-families-r24-c7-p1-3-6-10-11-14-15","instances/sat2018/Main/Scheel/cms-scheel-md5-families-r24-c5-p6-11-15-16-19","instances/sat2018/Main/Xiao/Nb45T6","instances/sat2018/Main/final/CRIL/T117.2.0","instances/sat2018/Main/final/CRIL/T122.2.0","instances/sat2018/Main/final/CRIL/T125.2.0","instances/sr2019/new/Biere/cruxmiter28seed8","instances/sat2018/Main/final/Collatz/cz-alt-3-7","instances/sat2018/Main/final/Collatz/cz-3-7-7","instances/sat2018/Main/final/Collatz/cannonball-opt-y.rules.4-10","instances/sat2018/Main/final/Collatz/by-X-2-7-100","instances/sat2018/Main/final/Collatz/ad-A-3-7-17","instances/sat2018/Main/final/CRIL/T98.2.0","instances/sat2018/Main/final/CRIL/T96.2.0","instances/sat2018/Main/final/CRIL/T93.2.0","instances/sat2018/Main/final/CRIL/T92.2.0","instances/sat2018/Main/final/CRIL/T90.2.0","instances/sat2018/Main/final/CRIL/T87.2.0","instances/sat2018/Main/final/CRIL/T86.2.0","instances/sat2018/Main/final/CRIL/T84.2.0","instances/sat2018/Main/final/CRIL/T82.2.0","instances/sat2018/Main/final/CRIL/T77.2.0","instances/sat2018/Main/final/CRIL/T62.2.0","instances/sat2018/Main/final/CRIL/T56.2.0","instances/sat2018/Main/final/CRIL/T129.2.0","instances/sr2019/old/6s169-opt-sc2014","instances/sr2019/old/x2_128.shuffled-as.sat03-1598-sc2002"],"manyglucose4.1-57-blk-execs=0.5-margin=20-a:Real time":{"__ndarray__":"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","dtype":"float64","shape":[614]},"manyglucose4.1-57-blk-execs=0.5-margin=20-c:Real time":{"__ndarray__":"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","dtype":"float64","shape":[614]},"manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_a_colon_Real_time":{"__ndarray__":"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","dtype":"float64","shape":[614]},"manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_a_colon_Result":["sat","sat","sat","sat","sat","sat","sat","sat","sat","-","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","-","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","-","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","-","sat","-","sat","sat","sat","sat","-","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","-","sat","sat","sat","sat","-","-","sat","-","sat","sat","sat","-","-","sat","sat","-","sat","sat","sat","-","sat","-","sat","-","sat","sat","sat","sat","sat","-","-","sat","sat","-","-","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","-","sat","sat","sat","sat","sat","-","-","-","sat","sat","sat","-","sat","sat","sat","sat","-","-","-","sat","sat","-","sat","-","sat","sat","-","sat","-","-","-","sat","sat","sat","-","-","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","-","sat","-","-","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","sat","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","-","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","-","unsat","-","-","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","-","-","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-"],"manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_c_colon_Real_time":{"__ndarray__":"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","dtype":"float64","shape":[614]},"manyglucose4_full_stop_1_hyphen_minus_57_hyphen_minus_blk_hyphen_minus_execs_equals_0_full_stop_5_hyphen_minus_margin_equals_20_hyphen_minus_c_colon_Result":["sat","sat","sat","sat","sat","sat","sat","sat","sat","-","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","-","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","-","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","-","sat","-","sat","sat","sat","sat","-","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","-","sat","sat","sat","sat","-","-","sat","-","sat","sat","sat","-","-","sat","sat","-","sat","sat","sat","-","sat","-","sat","-","sat","sat","sat","sat","sat","-","-","sat","sat","-","-","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","-","sat","sat","sat","sat","sat","-","-","-","sat","sat","sat","-","sat","sat","sat","sat","-","-","-","sat","sat","-","sat","-","sat","sat","-","sat","-","-","-","sat","sat","sat","-","-","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","-","sat","-","-","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","sat","-","sat","sat","-","sat","-","sat","sat","sat","sat","sat","-","sat","sat","sat","sat","-","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","-","unsat","-","-","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","-","-","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","unsat","-"]},"selected":{"id":"17881","type":"Selection"},"selection_policy":{"id":"17910","type":"UnionRenderers"}},"id":"17880","type":"ColumnDataSource"},{"attributes":{"callback":null,"end":5200.0,"reset_end":5200.0,"reset_start":0.0,"tags":[[["manyglucose4.1-57-blk-execs=0.5-margin=20-a:Real time","manyglucose4.1-57-blk-execs=0.5-margin=20-a",null]]]},"id":"17839","type":"Range1d"},{"attributes":{"data_source":{"id":"17880","type":"ColumnDataSource"},"glyph":{"id":"17883","type":"Scatter"},"hover_glyph":null,"muted_glyph":{"id":"17885","type":"Scatter"},"nonselection_glyph":{"id":"17884","type":"Scatter"},"selection_glyph":null,"view":{"id":"17887","type":"CDSView"}},"id":"17886","type":"GlyphRenderer"},{"attributes":{},"id":"17862","type":"PanTool"},{"attributes":{"fill_alpha":{"value":0.5},"fill_color":{"field":"Correct_result","transform":{"id":"17879","type":"CategoricalColorMapper"}},"line_alpha":{"value":0.5},"line_color":{"field":"Correct_result","transform":{"id":"17879","type":"CategoricalColorMapper"}},"size":{"units":"screen","value":5},"x":{"field":"manyglucose4.1-57-blk-execs=0.5-margin=20-a:Real time"},"y":{"field":"manyglucose4.1-57-blk-execs=0.5-margin=20-c:Real time"}},"id":"17883","type":"Scatter"},{"attributes":{"data_source":{"id":"17896","type":"ColumnDataSource"},"glyph":{"id":"17899","type":"Line"},"hover_glyph":null,"muted_glyph":{"id":"17901","type":"Line"},"nonselection_glyph":{"id":"17900","type":"Line"},"selection_glyph":null,"view":{"id":"17903","type":"CDSView"}},"id":"17902","type":"GlyphRenderer"},{"attributes":{},"id":"17852","type":"BasicTicker"},{"attributes":{"active_drag":"auto","active_inspect":"auto","active_multi":null,"active_scroll":"auto","active_tap":"auto","tools":[{"id":"17841","type":"HoverTool"},{"id":"17861","type":"SaveTool"},{"id":"17862","type":"PanTool"},{"id":"17863","type":"WheelZoomTool"},{"id":"17864","type":"BoxZoomTool"},{"id":"17865","type":"ResetTool"}]},"id":"17866","type":"Toolbar"},{"attributes":{"fill_alpha":{"value":0.5},"fill_color":{"field":"Correct_result","transform":{"id":"17879","type":"CategoricalColorMapper"}},"line_alpha":{"value":0.5},"line_color":{"field":"Correct_result","transform":{"id":"17879","type":"CategoricalColorMapper"}},"size":{"units":"screen","value":5},"x":{"field":"manyglucose4.1-57-blk-execs=0.5-margin=20-a:Real time"},"y":{"field":"manyglucose4.1-57-blk-execs=0.5-margin=20-c:Real time"}},"id":"17884","type":"Scatter"},{"attributes":{},"id":"17897","type":"Selection"},{"attributes":{"axis_label":"Best case of manyglucose","bounds":"auto","formatter":{"id":"17875","type":"BasicTickFormatter"},"major_label_orientation":"horizontal","plot":{"id":"17843","subtype":"Figure","type":"Plot"},"ticker":{"id":"17852","type":"BasicTicker"}},"id":"17851","type":"LinearAxis"}],"root_ids":["17843"]},"title":"Bokeh Application","version":"1.0.4"}};
+  var render_items = [{"docid":"af9c1d18-01a3-48a0-896f-5161fa88ffe0","roots":{"17843":"7953064a-bbc8-4ab8-918e-e60f7094d613"}}];
+  root.Bokeh.embed.embed_items_notebook(docs_json, render_items);
+
+  }
+  if (root.Bokeh !== undefined) {
+    embed_document(root);
+  } else {
+    var attempts = 0;
+    var timer = setInterval(function(root) {
+      if (root.Bokeh !== undefined) {
+        embed_document(root);
+        clearInterval(timer);
+      }
+      attempts++;
+      if (attempts > 100) {
+        console.log("Bokeh: ERROR: Unable to run BokehJS code because BokehJS library is missing");
+        clearInterval(timer);
+      }
+    }, 10, root)
+  }
+})(window);
+</script>
+</div>
